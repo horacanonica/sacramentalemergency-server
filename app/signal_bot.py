@@ -118,7 +118,15 @@ AVAILABILITY_MENU_TEXT = (
 
 _ORDINAL_WORDS = {1: "1st", 2: "2nd", 3: "3rd", 4: "4th", 5: "5th"}
 
-_VACATION_RANGE_RE = re.compile(r"^\s*(\d{1,2})/(\d{1,2})\s*-\s*(\d{1,2})/(\d{1,2})\s*$")
+# MM/DD-MM/DD, or with years: MM/DD/YYYY-MM/DD/YYYY (YY also accepted).
+_VACATION_RANGE_RE = re.compile(
+    r"^\s*(\d{1,2})/(\d{1,2})(?:/(\d{4}|\d{2}))?\s*[-\u2013\u2014]\s*(\d{1,2})/(\d{1,2})(?:/(\d{4}|\d{2}))?\s*$"
+)
+# Answer to "which year?": one year (2027) or two (2026-2027).
+_YEAR_ANSWER_RE = re.compile(r"^\s*(\d{4})\s*$")
+_YEARS_ANSWER_RE = re.compile(r"^\s*(\d{4})\s*(?:[-\u2013\u2014/,]|\s)\s*(\d{4})\s*$")
+# A trip can be entered at most this many years ahead (guards fat-finger years).
+VACATION_MAX_YEARS_AHEAD = 3
 
 _NAME_TITLE_RE = re.compile(r"\b(fr|father)\b\.?", re.IGNORECASE)
 
@@ -201,6 +209,14 @@ def _mmdd(iso_date: str) -> str:
         return iso_date
 
 
+def _mdy(iso_date: str) -> str:
+    """MM/DD/YYYY: used for vacation dates, which can be in another year."""
+    try:
+        return date.fromisoformat(iso_date).strftime("%m/%d/%Y")
+    except (TypeError, ValueError):
+        return iso_date
+
+
 def _format_status(order: list[dict], automation_enabled: bool = True) -> str:
     lines: list[str] = []
     if not automation_enabled:
@@ -231,7 +247,7 @@ def _format_status(order: list[dict], automation_enabled: bool = True) -> str:
     for p in order:
         trips = p.get("vacations") or ([p["vacation"]] if p.get("vacation") else [])
         if trips:
-            spans = ", ".join(f"{_mmdd(v['start'])} until {_mmdd(v['end'])}" for v in trips)
+            spans = ", ".join(f"{_mdy(v['start'])} until {_mdy(v['end'])}" for v in trips)
             lines.append(f"{p['name']}: {spans}")
         else:
             lines.append(f"{p['name']}: Nothing scheduled")
@@ -749,6 +765,8 @@ def _ask_if_finished(
     (N to "Add another trip?") counts: the trips were saved earlier."""
     if ptype == "menu_finished" or rotation.pending_confirmation(priest["id"]) is not None:
         return
+    if pending.get("origin") == "away":  # AWAY shortcut: no follow-up question
+        return
     saved = rotation.change_count != changes_before or ptype == "menu_vacation_more"
     if not saved:
         return
@@ -794,7 +812,7 @@ def _handle_menu_finished(
 
 
 def _trip_span(trip: dict) -> str:
-    return f"{_mmdd(trip['start'])}–{_mmdd(trip['end'])}"
+    return f"{_mdy(trip['start'])}–{_mdy(trip['end'])}"
 
 
 def _vacation_line(priest_record: dict) -> str | None:
@@ -808,7 +826,10 @@ def _vacation_line(priest_record: dict) -> str | None:
     return ("Vacation: " if len(spans) == 1 else "Vacations: ") + ", ".join(spans)
 
 
-VACATION_DATES_PROMPT = "Reply with start and end dates as MM/DD-MM/DD (e.g. 08/20-08/27)."
+VACATION_DATES_PROMPT = (
+    "Reply with start and end dates as MM/DD-MM/DD (e.g. 08/20-08/27). "
+    "You can add the year: 08/20/2027-08/27/2027."
+)
 
 
 def _vacation_prompt(rotation: RotationManager, target_id: str, sender_id: str, target_name: str) -> str:
@@ -819,7 +840,8 @@ def _vacation_prompt(rotation: RotationManager, target_id: str, sender_id: str, 
     lines = [f"Trips on file for {who}:"]
     lines += [f"{i}. {_trip_span(v)}" for i, v in enumerate(trips, start=1)]
     lines.append(
-        "Reply with a new trip's start and end dates as MM/DD-MM/DD (e.g. 08/20-08/27), "
+        "Reply with a new trip's start and end dates as MM/DD-MM/DD (e.g. 08/20-08/27; "
+        "you can add the year: 08/20/2027-08/27/2027), "
         "or REMOVE and a number (e.g. REMOVE 1) to cancel one."
     )
     return "\n".join(lines)
@@ -1330,26 +1352,146 @@ def _handle_menu_recollection_scope(
     )
 
 
-def _parse_vacation_range(text: str) -> tuple[date, date] | None:
-    """MM/DD-MM/DD, current year, rolling forward to next year if the
-    given start date has already passed, and rolling the end date to
-    the year after start if it's a range that crosses New Year's."""
+def _full_year(raw: str) -> int:
+    year = int(raw)
+    return year + 2000 if year < 100 else year
+
+
+def _year_check(start: date, end: date) -> dict | None:
+    """Problem with a trip whose years are known, or None if it's fine."""
+    today = california_today()
+    if end < start:
+        return {"kind": "invalid", "why": "The end date is before the start date."}
+    if end < today:
+        return {"kind": "invalid", "why": "Those dates are already over."}
+    if start.year > today.year + VACATION_MAX_YEARS_AHEAD:
+        return {"kind": "invalid", "why": f"{start.year} is more than {VACATION_MAX_YEARS_AHEAD} years away; please check the year."}
+    return None
+
+
+def _read_vacation_dates(text: str) -> dict | None:
+    """Read MM/DD-MM/DD (or MM/DD/YYYY-MM/DD/YYYY). None if it isn't in
+    that shape at all. Otherwise one of:
+      {"kind": "ok", "start": date, "end": date}
+      {"kind": "invalid", "why": "..."}
+      {"kind": "ask", "question": {...}}  - the year has to be confirmed.
+    No guessing (Fr. Franco's rule, 30 Oct 2026): dates later this year
+    are taken as this year; a start date that has already passed this
+    year, or a range that crosses New Year's, is asked about instead."""
     match = _VACATION_RANGE_RE.match(text)
     if not match:
         return None
-    start_month, start_day, end_month, end_day = (int(g) for g in match.groups())
+    sm, sd, sy, em, ed, ey = match.groups()
+    sm, sd, em, ed = int(sm), int(sd), int(em), int(ed)
+    if sy and ey:
+        try:
+            start, end = date(_full_year(sy), sm, sd), date(_full_year(ey), em, ed)
+        except ValueError:
+            return {"kind": "invalid", "why": "That isn't a real date."}
+        return _year_check(start, end) or {"kind": "ok", "start": start, "end": end}
+    if sy or ey:
+        return {"kind": "invalid", "why": "Give the year on both dates (e.g. 12/20/2026-01/05/2027), or on neither."}
+    # Is it a real month/day at all (Feb 29 checked against a leap year)?
+    try:
+        date(2028, sm, sd), date(2028, em, ed)
+    except ValueError:
+        return {"kind": "invalid", "why": "That isn't a real date."}
+    md = [sm, sd, em, ed]
+    if (em, ed) < (sm, sd):
+        return {"kind": "ask", "question": {"md": md, "cross": True}}
     today = california_today()
     try:
-        start = date(today.year, start_month, start_day)
-        end = date(today.year, end_month, end_day)
+        start, end = date(today.year, sm, sd), date(today.year, em, ed)
+    except ValueError:  # Feb 29 outside a leap year
+        return {"kind": "ask", "question": {"md": md, "cross": False}}
+    if start < today:
+        return {"kind": "ask", "question": {"md": md, "cross": False}}
+    return {"kind": "ok", "start": start, "end": end}
+
+
+def _dates_for_year(question: dict, start_year: int) -> tuple[date, date] | None:
+    sm, sd, em, ed = question["md"]
+    end_year = start_year + 1 if question.get("cross") else start_year
+    try:
+        return date(start_year, sm, sd), date(end_year, em, ed)
     except ValueError:
         return None
-    if start < today:
-        start = date(start.year + 1, start_month, start_day)
-        end = date(end.year + 1, end_month, end_day)
-    if end < start:
-        end = date(start.year + 1, end_month, end_day)
-    return start, end
+
+
+def _year_options(question: dict) -> list[tuple[date, date]]:
+    """Up to two choices, soonest first, that haven't already ended."""
+    today = california_today()
+    options = []
+    for year in range(today.year - 1, today.year + VACATION_MAX_YEARS_AHEAD + 1):
+        dates = _dates_for_year(question, year)
+        if dates and dates[1] >= today and _year_check(*dates) is None:
+            options.append(dates)
+        if len(options) == 2:
+            break
+    return options
+
+
+def _year_question_text(question: dict, skip_word: str = "CANCEL") -> str:
+    sm, sd, em, ed = question["md"]
+    this_year = california_today().year
+    options = _year_options(question)
+    lines = []
+    if question.get("cross"):
+        lines.append(f"{sm:02d}/{sd:02d}-{em:02d}/{ed:02d} crosses New Year's. Which years do you mean?")
+    else:
+        try:
+            date(this_year, sm, sd)
+            lines.append(f"{sm:02d}/{sd:02d} has already passed this year. Which year do you mean?")
+        except ValueError:
+            lines.append(f"{sm:02d}/{sd:02d} isn't a date in {this_year}. Which year do you mean?")
+    lines += [f"{i}. {s:%m/%d/%Y}–{e:%m/%d/%Y}" for i, (s, e) in enumerate(options, start=1)]
+    if question.get("cross"):
+        typed = f"type both years (e.g. {this_year}-{this_year + 1})"
+    else:
+        typed = f"type the year (e.g. {this_year + 1})"
+    if options:
+        numbers = " or ".join(str(i) for i in range(1, len(options) + 1))
+        lines.append(f"Reply {numbers}, or {typed}, or {skip_word}.")
+    else:
+        lines.append(f"Please {typed}, or {skip_word}.")
+    return "\n".join(lines)
+
+
+def _answer_year_question(text: str, question: dict) -> dict | None:
+    """Reply to the "which year?" question. New dates typed instead
+    start over. None if the reply isn't recognized."""
+    if _VACATION_RANGE_RE.match(text):
+        return _read_vacation_dates(text)
+    reply = text.strip()
+    options = _year_options(question)
+    if reply.isdigit() and len(reply) == 1:
+        n = int(reply)
+        if 1 <= n <= len(options):
+            start, end = options[n - 1]
+            return {"kind": "ok", "start": start, "end": end}
+        return None
+    if question.get("cross"):
+        match = _YEARS_ANSWER_RE.match(reply)
+        if not match:
+            return None
+        start_year, end_year = int(match.group(1)), int(match.group(2))
+        if end_year != start_year + 1:
+            return {"kind": "invalid", "why": "The second year should be the year after the first (e.g. 2026-2027)."}
+    else:
+        match = _YEAR_ANSWER_RE.match(reply)
+        if not match:
+            return None
+        start_year = int(match.group(1))
+    dates = _dates_for_year(question, start_year)
+    if dates is None:
+        return {"kind": "invalid", "why": f"That date doesn't exist in {start_year}."}
+    return _year_check(*dates) or {"kind": "ok", "start": dates[0], "end": dates[1]}
+
+
+def _resolve_vacation_dates(text: str, question: dict | None) -> dict | None:
+    if question:
+        return _answer_year_question(text, question)
+    return _read_vacation_dates(text)
 
 
 _REMOVE_TRIP_RE = re.compile(r"^\s*(?:REMOVE|CANCEL|DELETE)\s*#?\s*(\d+)\s*$", re.IGNORECASE)
@@ -1388,18 +1530,44 @@ def _handle_menu_vacation(
             f"{priest['name']} cancelled your {_trip_span(trip)} trip.",
         )
         return
-    parsed = _parse_vacation_range(text)
-    if parsed is None:
-        signal_client.send(cell, "Didn't recognize that. " + _vacation_prompt(rotation, target_id, priest["id"], target_name))
+    origin = pending.get("origin")
+    if origin:
+        carry["origin"] = origin
+    question = pending.get("year_question")
+    result = _resolve_vacation_dates(text, question)
+    if result is None or result["kind"] == "invalid":
+        why = "Didn't recognize that." if result is None else result["why"]
+        if question:
+            again = _year_question_text(question)
+        elif origin == "away":
+            again = "Text e.g. AWAY 08/20-08/27, or CANCEL."
+        else:
+            again = _vacation_prompt(rotation, target_id, priest["id"], target_name)
+        signal_client.send(cell, f"{why} {again}")
         return
-    start, end = parsed
+    if result["kind"] == "ask":
+        rotation.set_pending_confirmation(
+            priest["id"], {"type": "menu_vacation", **carry, "year_question": result["question"]}
+        )
+        signal_client.send(cell, _year_question_text(result["question"]))
+        return
+    start, end = result["start"], result["end"]
+    reason = "AWAY command" if origin == "away" else "set via menu"
     try:
-        trip = rotation.add_vacation(target_id, start, end, triggered_by=f"signal:{priest['name']}", reason="set via menu")
+        trip = rotation.add_vacation(target_id, start, end, triggered_by=f"signal:{priest['name']}", reason=reason)
     except RotationError as exc:
+        if origin == "away":
+            rotation.pop_pending_confirmation(priest["id"])
+        elif question:
+            rotation.set_pending_confirmation(priest["id"], {"type": "menu_vacation", **carry})
         signal_client.send(cell, f"Couldn't set that: {exc}")
         return
+    if origin == "away":
+        rotation.pop_pending_confirmation(priest["id"])
+        signal_client.send(cell, _away_set_text(trip, start, end))
+        return
     poss = _possessive(target_id, priest["id"], target_name, capitalize=True)
-    span_from, span_to = _mmdd(trip["start"]), _mmdd(trip["end"])
+    span_from, span_to = _mdy(trip["start"]), _mdy(trip["end"])
     joined = ""
     if (trip["start"], trip["end"]) != (start.isoformat(), end.isoformat()):
         joined = " (joined with the trip already on file)"
@@ -1429,9 +1597,11 @@ def _handle_menu_vacation_more(
         spans = ", ".join(_trip_span(v) for v in trips) or "none"
         signal_client.send([priest["cell_number"]], f"Done. Trips on file for {who}: {spans}.")
         return
-    if _parse_vacation_range(text) is not None:
+    if _VACATION_RANGE_RE.match(text):
         # Typed the next trip's dates straight away instead of Y.
-        _handle_menu_vacation(text, priest, pending, signal_client, rotation)
+        _handle_menu_vacation(
+            text, priest, {"target_priest_id": target_id, "target_priest_name": target_name}, signal_client, rotation
+        )
         return
     signal_client.send([priest["cell_number"]], "Reply Y to add another trip, or N if you're done.")
 
@@ -1619,13 +1789,22 @@ def _handle_welcome_setup(
                 rotation.set_day_of_recollection(priest["id"], int(reply), triggered_by=by, reason="welcome setup")
                 note = f"Day of recollection set to the {_ordinal_word(int(reply))} Wednesday."
             else:
-                parsed_range = _parse_vacation_range(text)
-                if parsed_range is None:
-                    signal_client.send(cell, "Didn't recognize that. " + STEP_PROMPTS[step])
+                question = pending.get("year_question")
+                result = _resolve_vacation_dates(text, question)
+                if result is None or result["kind"] == "invalid":
+                    why = "Didn't recognize that." if result is None else result["why"]
+                    again = _year_question_text(question, "SKIP") if question else STEP_PROMPTS[step]
+                    signal_client.send(cell, f"{why} {again}")
                     return
-                start, end = parsed_range
+                if result["kind"] == "ask":
+                    rotation.set_pending_confirmation(
+                        priest["id"], {"type": WELCOME_SETUP, "step": step, "year_question": result["question"]}
+                    )
+                    signal_client.send(cell, _year_question_text(result["question"], "SKIP"))
+                    return
+                start, end = result["start"], result["end"]
                 rotation.add_vacation(priest["id"], start, end, triggered_by=by, reason="welcome setup")
-                note = f"Vacation set from {start:%m/%d} to {end:%m/%d}."
+                note = f"Vacation set from {start:%m/%d/%Y} to {end:%m/%d/%Y}."
         except RotationError as exc:
             note = f"Couldn't set that ({exc}); skipped for now."
     following = NEXT_STEP[step]
@@ -2250,20 +2429,37 @@ def _handle_away_shortcut(
         )
         signal_client.send(cell, _vacation_prompt(rotation, priest["id"], priest["id"], priest["name"]))
         return
-    parsed = _parse_vacation_range(arg)
-    if parsed is None:
+    result = _read_vacation_dates(arg)
+    if result is None:
         signal_client.send(cell, "Didn't recognize those dates. Text e.g. AWAY 08/20-08/27, or AWAY alone to see your trips.")
         return
-    start, end = parsed
+    if result["kind"] == "invalid":
+        signal_client.send(cell, f"{result['why']} Text e.g. AWAY 08/20-08/27, or AWAY alone to see your trips.")
+        return
+    if result["kind"] == "ask":
+        # Same question as the menu; the answer is handled by _handle_menu_vacation
+        # with origin "away" (no "Add another trip?" afterwards).
+        rotation.set_pending_confirmation(
+            priest["id"],
+            {"type": "menu_vacation", "target_priest_id": priest["id"], "target_priest_name": priest["name"],
+             "origin": "away", "year_question": result["question"]},
+        )
+        signal_client.send(cell, _year_question_text(result["question"]))
+        return
+    start, end = result["start"], result["end"]
     try:
         trip = rotation.add_vacation(priest["id"], start, end, triggered_by=f"signal:{priest['name']}", reason="AWAY command")
     except RotationError as exc:
         signal_client.send(cell, f"Couldn't set that: {exc}")
         return
+    signal_client.send(cell, _away_set_text(trip, start, end))
+
+
+def _away_set_text(trip: dict, start: date, end: date) -> str:
     joined = ""
     if (trip["start"], trip["end"]) != (start.isoformat(), end.isoformat()):
         joined = " (joined with the trip already on file)"
-    signal_client.send(cell, f"Your vacation is set from {_mmdd(trip['start'])} to {_mmdd(trip['end'])}{joined}.")
+    return f"Your vacation is set from {_mdy(trip['start'])} to {_mdy(trip['end'])}{joined}."
 
 
 def _handle_set_order_confirm(

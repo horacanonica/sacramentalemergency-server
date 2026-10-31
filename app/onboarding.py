@@ -29,7 +29,8 @@ STEP_PROMPTS = {
     ),
     "vacation": (
         "3 of 3 - Vacation: any upcoming dates away? Reply with start and end dates as "
-        "MM/DD-MM/DD (e.g. 08/20-08/27), or SKIP."
+        "MM/DD-MM/DD (e.g. 08/20-08/27; add the year if it isn't this year: "
+        "08/20/2027-08/27/2027), or SKIP."
     ),
 }
 NEXT_STEP = {"day_off": "recollection", "recollection": "vacation", "vacation": None}

@@ -134,7 +134,7 @@ def test_status_lists_schedules_in_separate_sections(priests_config, state_path)
     assert "Day off:\nFr James Martin SJ: Tuesday" in body
     assert "Fr Youngtrad FSSP: Monday" in body
     assert "Vacation/Away:" in body
-    assert f"Fr Youngtrad FSSP: {start.strftime('%m/%d')} until {end.strftime('%m/%d')}" in body
+    assert f"Fr Youngtrad FSSP: {start.strftime('%m/%d/%Y')} until {end.strftime('%m/%d/%Y')}" in body
     assert "Fr Bugnini SSPX: Nothing scheduled" in body
     assert "Recollection:" in body
     assert "Fr Youngtrad FSSP: 4th Wed" in body
@@ -291,7 +291,7 @@ def test_availability_screen_lists_automatic_days_and_skip(priests_config, state
     assert "Automatic time off (your):" in body
     assert "1. Day off every Tuesday" in body
     assert "2. Recollection: 3rd Wednesday" in body
-    assert "Vacation: 08/24–08/28" in body
+    assert "Vacation: 08/24/2026–08/28/2026" in body
     assert "SKIP" in body
     assert "DAY OFF" in body
 
@@ -1288,7 +1288,9 @@ def test_silenced_sender_still_gets_rotation_confirmation(priests_config, state_
 
 
 def _mmdd_range(start: date, end: date) -> str:
-    return f"{start:%m/%d}-{end:%m/%d}"
+    # With years, so these never hit the "which year?" question near New Year's
+    # (that question is covered in tests/test_vacation_years.py).
+    return f"{start:%m/%d/%Y}-{end:%m/%d/%Y}"
 
 
 def test_vacation_menu_adds_two_trips_with_add_another_loop(priests_config, state_path):
@@ -1311,7 +1313,7 @@ def test_vacation_menu_adds_two_trips_with_add_another_loop(priests_config, stat
     _poll_once(signal_client, rotation, rc_driver, notifier)
     prompt = signal_client.sent[-1][1]
     assert "Trips on file for you:" in prompt
-    assert f"1. {trip1[0]:%m/%d}–{trip1[1]:%m/%d}" in prompt
+    assert f"1. {trip1[0]:%m/%d/%Y}–{trip1[1]:%m/%d/%Y}" in prompt
     assert rotation.pending_confirmation("fr_martin")["type"] == "menu_vacation"
 
     signal_client.queue_incoming(NUM_MARTIN, _mmdd_range(*trip2))
@@ -1321,7 +1323,7 @@ def test_vacation_menu_adds_two_trips_with_add_another_loop(priests_config, stat
     assert rotation.pending_confirmation("fr_martin")["type"] == "menu_finished"
     done = signal_client.sent[-2][1]
     assert done.startswith("Done. Trips on file for you:")
-    assert f"{trip2[0]:%m/%d}–{trip2[1]:%m/%d}" in done
+    assert f"{trip2[0]:%m/%d/%Y}–{trip2[1]:%m/%d/%Y}" in done
 
     assert rotation.upcoming_vacations("fr_martin") == [
         {"start": trip1[0].isoformat(), "end": trip1[1].isoformat()},
@@ -1361,7 +1363,7 @@ def test_vacation_menu_remove_cancels_one_trip(priests_config, state_path):
     for text in ("ME", "VACATION", "REMOVE 1"):
         signal_client.queue_incoming(NUM_MARTIN, text)
         _poll_once(signal_client, rotation, rc_driver, notifier)
-    assert signal_client.sent[-2][1] == f"Your {trip1[0]:%m/%d}–{trip1[1]:%m/%d} trip is cancelled."
+    assert signal_client.sent[-2][1] == f"Your {trip1[0]:%m/%d/%Y}–{trip1[1]:%m/%d/%Y} trip is cancelled."
     assert rotation.upcoming_vacations("fr_martin") == [
         {"start": trip2[0].isoformat(), "end": trip2[1].isoformat()}
     ]
@@ -1383,7 +1385,7 @@ def test_status_lists_every_upcoming_trip(priests_config, state_path):
     _poll_once(signal_client, rotation, rc_driver, notifier)
     body = signal_client.sent[0][1]
     assert (
-        f"Fr James Martin SJ: {trip1[0]:%m/%d} until {trip1[1]:%m/%d}, {trip2[0]:%m/%d} until {trip2[1]:%m/%d}"
+        f"Fr James Martin SJ: {trip1[0]:%m/%d/%Y} until {trip1[1]:%m/%d/%Y}, {trip2[0]:%m/%d/%Y} until {trip2[1]:%m/%d/%Y}"
         in body
     )
 

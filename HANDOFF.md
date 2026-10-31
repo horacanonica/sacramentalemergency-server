@@ -235,7 +235,10 @@ SETTINGS → 5 / AVAILABILITY
              UNSKIP        ← only if a day off or recollection is currently skipped
 
              ├─ VACATION / AWAY    (lists trips on file first, numbered)
-             │    ├─ MM/DD-MM/DD   e.g. 08/20-08/27  → adds a trip
+             │    ├─ MM/DD-MM/DD   e.g. 08/20-08/27  → adds a trip (this year)
+             │    │    ├─ start already passed this year → “Which year?” 1 / 2 / type 2027 / CANCEL
+             │    │    ├─ crosses New Year's (12/20-01/05) → “Which years?” 1 / 2 / type 2026-2027 / CANCEL
+             │    │    └─ MM/DD/YYYY-MM/DD/YYYY        → taken as typed, no question
              │    │    └─ “Add another trip? Y/N”
              │    │         ├─ Y (or just the next dates) → back to VACATION / AWAY
              │    │         └─ N → “Done. Trips on file …”
@@ -279,7 +282,7 @@ Puts a skipped day off or recollection back, so it applies again that day. The s
 
 **Finished with availability? (Y/N).** Once a change in Availability (day off, recollection, skip, trips) is saved, the bot asks **“Finished with availability? Y/N”** (naming the priest if it is someone else's). **N** goes back to that menu so you can make another change for the same priest; **Y** (or no answer) ends it. Settings changes (add / remove / restore a priest, set order) just end the menu. Nothing is asked after a cancel, an error, or viewing the audit log.
 
-**Shortcuts without the menu:** `FIRST <name>` (today only, Y/N), `SKIP`, `UNSKIP`, and `AWAY MM/DD-MM/DD` (or `AWAY` to see your trips) work for yourself straight from a text.
+**Shortcuts without the menu:** `FIRST <name>` (today only, Y/N), `SKIP`, `UNSKIP`, and `AWAY MM/DD-MM/DD` (or with years, `AWAY MM/DD/YYYY-MM/DD/YYYY`; `AWAY` alone shows your trips) work for yourself straight from a text.
 
 If you change **another** priest, they get a direct text (even if muted).
 
@@ -299,7 +302,7 @@ Welcome, Fr. X! Your name and number are on the Sacramental Emergency Line's rin
 RingCentral, so you are being added to this system. ...
 1 of 3 - Day off            (a weekday, or SKIP)
 2 of 3 - Day of recollection (1-5th Wednesday, or SKIP)
-3 of 3 - Vacation            (MM/DD-MM/DD, or SKIP; more trips via Availability)
+3 of 3 - Vacation            (MM/DD-MM/DD or MM/DD/YYYY-MM/DD/YYYY, or SKIP; same "which year?" question; more trips via Availability)
 SKIP ALL at any point skips the rest; all of it is under SETTINGS > 5 Availability.
 ```
 
@@ -422,6 +425,7 @@ AVAILABILITY  (screen lists: automatic time off, skipped days, trips)
 │       └─ if he already had one: 1 skip this month / 2 move just this month / 3 move permanently
 └─ VACATION or AWAY -> lists trips
         ├─ [MM/DD-MM/DD]   adds a trip -> "Add another trip?"
+        │       (past start or across New Year's -> "Which year(s)?" first; MM/DD/YYYY-MM/DD/YYYY skips it)
         │       ├─ Y (or type the next dates)   back to trips
         │       └─ N (or DONE)                  "Done. Trips on file ..."
         └─ REMOVE <n>      cancels trip n

@@ -508,7 +508,7 @@ def test_away_shortcut_adds_a_trip_without_more_questions(priests_config, state_
     notifier = make_notifier(sc)
     rc = ManualModeDriver()
     _say(sc, rotation, rc, notifier, "AWAY 10/20-10/27")
-    assert "vacation is set from 10/20 to 10/27" in sc.sent[-1][1]
+    assert "vacation is set from 10/20/2026 to 10/27/2026" in sc.sent[-1][1]
     assert rotation.pending_confirmation("fr_martin") is None
     _say(sc, rotation, rc, notifier, "AWAY banana")
     assert "Didn't recognize those dates" in sc.sent[-1][1]
