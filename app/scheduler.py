@@ -86,7 +86,7 @@ def run_daily_loop(
                 _run_daily_tasks(rotation, signal_client, notifier, ring_day, rc_driver)
                 rotation.mark_daily_run(ring_day)
             last_checked = ring_day
-        except Exception:  # noqa: BLE001 - a bad daily check must not kill the loop
+        except Exception as exc:  # noqa: BLE001 - a bad daily check must not kill the loop
             logger.exception("Error during daily scheduler check; will retry next cycle.")
             enter_manual_failsafe(
                 rotation,
@@ -94,6 +94,7 @@ def run_daily_loop(
                 rc_driver,
                 "Daily scheduler check failed: see logs on host.",
                 notifier=notifier,
+                cause=exc,
             )
         time.sleep(check_interval_seconds)
 

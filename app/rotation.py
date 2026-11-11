@@ -236,6 +236,12 @@ class RotationManager:
     _ring_override: dict[str, Any] | None = field(default=None, init=False)
     _failsafe_active: bool = field(default=False, init=False)
     _signal_down_alerted: bool = field(default=False, init=False)
+    # The current failsafe incident (app/failsafe.py), kept so a restart
+    # neither loses it nor re-sends its "back online" notice:
+    # {"started_at", "reason", "recovery_reason" (plain words, or None when
+    # no recovery notice applies), "recovery_notice_sent_at"}. None when
+    # failsafe is off.
+    _failsafe_incident: dict[str, Any] | None = field(default=None, init=False)
     # Counts logged changes in this process (not saved). The Signal menus
     # compare it before and after a reply to learn whether it changed anything.
     change_count: int = field(default=0, init=False)
@@ -335,6 +341,14 @@ class RotationManager:
             )
             self._failsafe_active = bool(state.get("failsafe_active", False))
             self._signal_down_alerted = bool(state.get("signal_down_alerted", False))
+            incident = state.get("failsafe_incident")
+            self._failsafe_incident = dict(incident) if isinstance(incident, dict) else None
+            if not self._failsafe_active:
+                self._failsafe_incident = None
+            elif self._failsafe_incident is None:
+                # Failsafe was already on when this feature was deployed:
+                # rebuild the incident from the history log.
+                self._failsafe_incident = self._incident_from_history()
             self._last_rc_check = state.get("last_rc_check")
             self._deleted_priests = list(state.get("deleted_priests", []))
             purge_counts = self._purge_expired_deleted() or purge_counts
@@ -362,6 +376,7 @@ class RotationManager:
             self._ring_override = None
             self._failsafe_active = False
             self._signal_down_alerted = False
+            self._failsafe_incident = None
             self._last_rc_check = None
             self._deleted_priests = []
             self._save()
@@ -389,6 +404,7 @@ class RotationManager:
             "ring_override": self._ring_override,
             "failsafe_active": self._failsafe_active,
             "signal_down_alerted": self._signal_down_alerted,
+            "failsafe_incident": self._failsafe_incident,
             "last_rc_check": self._last_rc_check,
             "deleted_priests": self._deleted_priests,
         }
@@ -824,6 +840,8 @@ class RotationManager:
         self._order = list(snapshot["order"])
         self._automation_enabled = bool(snapshot["automation_enabled"])
         self._failsafe_active = bool(snapshot["failsafe_active"])
+        if not self._failsafe_active:
+            self._failsafe_incident = None
         self._last_notified_lead_id = snapshot["last_notified_lead_id"]
         self._last_applied_order = list(snapshot["last_applied_order"])
         self._availability = {
@@ -1556,6 +1574,7 @@ class RotationManager:
         self._automation_enabled = enabled
         if enabled:
             self._failsafe_active = False
+            self._failsafe_incident = None
         self._log(
             "set_global_automation",
             triggered_by=triggered_by,
@@ -1569,10 +1588,47 @@ class RotationManager:
     def failsafe_active(self) -> bool:
         return self._failsafe_active
 
-    def set_failsafe_active(self, active: bool, reason: str = "") -> None:
+    def set_failsafe_active(self, active: bool, reason: str = "", recovery_reason: str | None = None) -> None:
+        """recovery_reason: plain words for the "back online" notice
+        (app/failsafe.py), or None when that notice does not apply."""
         self._failsafe_active = active
+        if active:
+            self._failsafe_incident = {
+                "started_at": california_now().isoformat(),
+                "reason": reason,
+                "recovery_reason": recovery_reason,
+                "recovery_notice_sent_at": None,
+            }
+        else:
+            self._failsafe_incident = None
         self._log("set_failsafe", triggered_by="system-failsafe", reason=reason, active=active)
         self._save()
+
+    @property
+    def failsafe_incident(self) -> dict[str, Any] | None:
+        return dict(self._failsafe_incident) if self._failsafe_incident else None
+
+    def mark_recovery_notice_sent(self, sent_at: str | None) -> None:
+        """Record (or, with None, undo after a failed send) the one
+        "back online" notice for the current failsafe incident."""
+        if self._failsafe_incident is None:
+            return
+        self._failsafe_incident = {**self._failsafe_incident, "recovery_notice_sent_at": sent_at}
+        self._save()
+
+    def _incident_from_history(self) -> dict[str, Any]:
+        from app.failsafe import recovery_reason_for  # local: failsafe imports this module
+
+        for entry in reversed(self._history):
+            if entry.get("action") == "set_failsafe" and entry.get("active"):
+                reason = entry.get("reason", "")
+                return {
+                    "started_at": entry.get("timestamp"),
+                    "reason": reason,
+                    "recovery_reason": recovery_reason_for(reason, None),
+                    "recovery_notice_sent_at": None,
+                }
+        return {"started_at": None, "reason": "", "recovery_reason": None, "recovery_notice_sent_at": None}
 
     @property
     def signal_down_alerted(self) -> bool:

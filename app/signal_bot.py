@@ -30,7 +30,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from app.audit import format_audit_log_message
-from app.failsafe import enter_manual_failsafe
+from app.failsafe import RecoveryWatch, announce_failsafe_cleared, check_recovery, enter_manual_failsafe
 from app.localtime import (
     as_california_datetime,
     california_now,
@@ -408,18 +408,28 @@ def run_bot_loop(
     poll_interval_seconds: int = 10,
 ) -> None:
     logger.info("Signal bot listening (poll every %ss)...", poll_interval_seconds)
+    recovery = RecoveryWatch()
     while True:
         try:
             _poll_once(signal_client, rotation, rc_driver, notifier)
-        except Exception:  # noqa: BLE001 - a single bad poll must not kill the loop
+        except Exception as exc:  # noqa: BLE001 - a single bad poll must not kill the loop
             logger.exception("Error during signal bot poll; will retry next cycle.")
+            recovery.reset()
             enter_manual_failsafe(
                 rotation,
                 signal_client,
                 rc_driver,
                 "Signal bot poll failed: see logs on host.",
                 notifier=notifier,
+                cause=exc,
             )
+        else:
+            # After a connection-type failsafe: one "back online, text
+            # ENABLE" notice once the connection has been stable a while.
+            try:
+                check_recovery(rotation, signal_client, rc_driver, recovery)
+            except Exception:  # noqa: BLE001 - never let the notice kill the loop
+                logger.exception("Recovery check failed.")
         time.sleep(poll_interval_seconds)
 
 
@@ -2174,6 +2184,10 @@ def _handle_set_global_automation(
             "Automatic day-off/vacation/recollection scheduling is back ON. "
             "The ring now matches who is actually available.",
         )
+        if was_failsafe:
+            # Everyone was told switching was off (failsafe / recovery
+            # notice, muted too), so everyone hears who turned it back on.
+            announce_failsafe_cleared(rotation, signal_client, priest["name"], [priest["cell_number"]])
     else:
         signal_client.send(
             [priest["cell_number"]],

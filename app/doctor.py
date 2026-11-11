@@ -388,6 +388,7 @@ DIGEST_KINDS = {
     "rc_write": "ring changes written to RingCentral",
     "rc_write_failed": "FAILED RingCentral writes",
     "failsafe": "failsafes (switching turned off)",
+    "failsafe_recovered": "back-online notices after a failsafe",
     "rc_hand_edits": "8 PM checks that adopted hand edits",
     "rc_check_failed": "8 PM checks that could not read RingCentral",
     "signal_down": "times Signal stopped working",
@@ -398,7 +399,7 @@ DIGEST_KINDS = {
     "doctor_fix": "fixes applied by TROUBLESHOOT/server menu",
     "watchdog_alert": "server watchdog alerts",
 }
-NOTABLE = {"rc_write_failed", "failsafe", "rc_hand_edits", "rc_check_failed", "signal_down",
+NOTABLE = {"rc_write_failed", "failsafe", "failsafe_recovered", "rc_hand_edits", "rc_check_failed", "signal_down",
            "state_recovered", "audit_fail", "doctor_fix", "watchdog_alert", "host_action"}
 
 
