@@ -270,3 +270,5 @@ needs an interactive browser login) and prints what to do next.
       which is git-ignored. If `.env` does not come across, the app
       cannot write the ring at all. See "Copy the whole project folder"
       above — this is the single most important file to verify landed.
+
+See also `docs/PRIVATE-FILES.md`: every file that is kept off GitHub, and how to supply or recreate it.

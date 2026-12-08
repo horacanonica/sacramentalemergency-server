@@ -16,6 +16,8 @@ images/sacline-image-*.tar.gz   the built Docker image (last 3 versions)
 
 Each archive has a `.sha256` file next to it for checking.
 
+> Lost the USB too? See `docs/PRIVATE-FILES.md` for what each private file is and how to recreate it.
+
 ## 1. Get a Linux machine ready
 
 Any x86-64 Linux box with Docker and Tailscale works (see `docs/MIGRATION.md`
