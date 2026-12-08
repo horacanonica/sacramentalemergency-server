@@ -1,0 +1,5 @@
+# Dashboard switched off on purpose (12 Oct 2026): port 8420 is not published.
+# Undo: delete this file and .dashboard-off, then `docker compose up -d`.
+services:
+  rotation-app:
+    ports: !reset []
