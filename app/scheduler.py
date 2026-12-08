@@ -117,8 +117,11 @@ def _cover_prompt_message(target: dict) -> str:
     return (
         f"{away} will be away through {end}. "
         f"Your day off is {day_off}. That week you may be the only one covering the line. "
-        f"Reply SKIP to stay on the line that week, or a weekday (e.g. THURSDAY) "
-        f"to move your day off just for that week. "
+        f"Reply:\n"
+        f"1. Keep day off\n"
+        f"2. Skip (stay on the line that week)\n"
+        f"3. Move to a different day of the week\n"
+        f"(Or reply with a weekday, e.g. THURSDAY, to move it just for that week.) "
         f"If you don't reply within 24 hours, your day off is skipped until they return."
     )
 

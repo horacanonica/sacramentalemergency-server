@@ -421,6 +421,7 @@ AVAILABILITY  (screen lists: automatic time off, skipped days, trips)
 │                     (asks "which?" if several; reply the number)
 ├─ DAY OFF -> [weekday | NONE | CLEAR]
 │       └─ if he already had one: 1 skip next one / 2 move just this week / 3 move permanently
+│       └─ MOVE -> move to a different day of the week (this week only): 1 Mon / 2 Tues / 3 Wed / 4 Thurs / 5 Fri
 ├─ RECOLLECTION -> [1-5 (Wednesday of month) | NONE | CLEAR]
 │       └─ if he already had one: 1 skip this month / 2 move just this month / 3 move permanently
 └─ VACATION or AWAY -> lists trips
@@ -445,7 +446,9 @@ TROUBLESHOOT -> 1-6 (or CANCEL)
 
 TEXTS THE BOT SENDS FIRST (you reply)
 ├─ Vacation cover prompt (two days before a priest is away; also 3 PM Sunday if it continues)
-│     ├─ SKIP      stay on the line that week
+│     ├─ 1 KEEP    keep your day off that week (it is otherwise skipped while a peer is away)
+│     ├─ 2 SKIP    stay on the line that week
+│     ├─ 3 MOVE    move to a different day of the week: 1 Mon / 2 Tues / 3 Wed / 4 Thurs / 5 Fri
 │     ├─ [weekday] move your day off, that week only
 │     └─ no reply for 24 h = day offs skipped until he returns
 ├─ Day-off check ("KEEP or a weekday")
@@ -633,7 +636,7 @@ Vacation itself cannot be SKIP’d from Availability; they are away.
 
 - Skip a vacation (cancel it with `REMOVE` under VACATION instead)  
 - Skip more than the next one day off or recollection  
-- Move a day off to another weekday (only the vacation-cover prompt can do that, for one week)  
+- (Since 7 Dec 2026, Day off > MOVE moves a day off to another weekday for one week only, as the vacation-cover prompt does)  
 - Turn automation off (`DISABLE` is a top-level command)  
 - Take someone off the line by hand (dashboard “disable”)  
 - Change ring order, mute, add/remove priests (`ROTATE`; other Settings items)  

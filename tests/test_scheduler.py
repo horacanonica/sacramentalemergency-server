@@ -54,7 +54,7 @@ def test_cover_prompt_sent_once_to_remaining_priest(priests_config, state_path):
     signal_client = FakeSignalClient()
     sent = send_cover_prompts(rotation, signal_client, date(2026, 8, 24), "2day")
     assert sent == 1
-    assert "SKIP" in signal_client.sent[0][1]
+    assert "2. Skip" in signal_client.sent[0][1]
     assert rotation.pending_confirmation("fr_bugnini")["type"] == "absence_cover_confirm"
     assert send_cover_prompts(rotation, signal_client, date(2026, 8, 24), "2day") == 0
 

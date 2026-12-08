@@ -1080,6 +1080,27 @@ class RotationManager:
         self.set_week_day_off_override(week, priest_id, "move", weekday, triggered_by=triggered_by)
         return target
 
+    def move_day_off_for_week_of(self, priest_id: str, weekday: str, triggered_by: str) -> date:
+        """One-week move picked from the "Move to a different day of the
+        week" list (Availability > Day off). Unlike
+        move_day_off_this_week, it does not follow his next standing day
+        off: it uses the current ring week when `weekday` in that week has
+        not passed yet, otherwise next week. So a day off that was already
+        skipped this week can still be moved to a later day this week.
+        Standing day off untouched. Returns the date he will be off."""
+        if priest_id not in self._order:
+            raise RotationError(f"priest id '{priest_id}' not found in active order")
+        if weekday not in VALID_WEEKDAYS:
+            raise RotationError(f"'{weekday}' is not a valid day of the week")
+        today = effective_ring_date()
+        week = week_monday(today)
+        target = week + timedelta(days=WEEKDAY_ORDER.index(weekday))
+        if target < today:
+            week += timedelta(days=7)
+            target += timedelta(days=7)
+        self.set_week_day_off_override(week, priest_id, "move", weekday, triggered_by=triggered_by)
+        return target
+
     def move_recollection_this_month(self, priest_id: str, ordinal: int, triggered_by: str) -> date:
         """Move the next recollection to the `ordinal`'th Wednesday of
         that month only; the standing ordinal is untouched. "This month"

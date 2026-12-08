@@ -502,6 +502,7 @@ def _poll_once(
                 "menu_unskip_which",
                 "menu_day_off",
                 "menu_day_off_scope",
+                "menu_day_off_move_day",
                 "menu_recollection",
                 "menu_recollection_scope",
                 "menu_vacation",
@@ -641,46 +642,94 @@ def _handle_day_off_confirm_reply(
         )
 
 
-def _handle_absence_cover_reply(
-    text: str, priest: dict, pending: dict, signal_client: SignalClient, rotation: RotationManager
+COVER_CHOICES_HELP = (
+    "Reply 1 (keep day off), 2 (skip, stay on the line that week) or "
+    "3 (move to a different day of the week), or a weekday (e.g. THURSDAY)."
+)
+
+
+def _cover_keep_day_off(
+    priest: dict, pending: dict, week_start: date, signal_client: SignalClient, rotation: RotationManager
 ) -> None:
-    week_start = date.fromisoformat(pending["week_start"])
-    reply = text.strip()
-    if reply.upper() == "SKIP":
-        rotation.set_week_day_off_override(
-            week_start, priest["id"], "skip", triggered_by=f"signal:{priest['name']}"
-        )
+    """Cover prompt '1 Keep day off': during a peer's vacation week the
+    remaining priests' day offs are skipped automatically unless they
+    recorded a one-week move, so keeping it = a one-week move to his own
+    standing day."""
+    standing = pending.get("current_day_off") or rotation.standing_day_off(priest["id"])
+    if not standing:
         rotation.pop_pending_confirmation(priest["id"])
-        signal_client.send([priest["cell_number"]], "Got it — you'll stay on the line that week.")
-        return
-    parsed = parse_weekday_input(reply)
-    if parsed == "AMBIGUOUS":
-        signal_client.send(
-            [priest["cell_number"]],
-            "That could mean more than one day — reply SKIP or a fuller weekday (e.g. THURSDAY).",
-        )
-        return
-    if parsed is None:
-        signal_client.send(
-            [priest["cell_number"]],
-            "Reply SKIP to stay on the line that week, or a weekday (e.g. THURSDAY) to move your day off.",
-        )
+        signal_client.send([priest["cell_number"]], "You don't have a day off set, so there's nothing to keep.")
         return
     try:
         rotation.set_week_day_off_override(
-            week_start, priest["id"], "move", weekday=parsed, triggered_by=f"signal:{priest['name']}"
+            week_start, priest["id"], "move", weekday=standing, triggered_by=f"signal:{priest['name']}"
         )
     except RotationError as exc:
-        signal_client.send([priest["cell_number"]], f"Couldn't move it: {exc} Reply SKIP or another day.")
+        signal_client.send([priest["cell_number"]], f"Couldn't keep it: {exc} " + COVER_CHOICES_HELP)
         return
     rotation.pop_pending_confirmation(priest["id"])
-    signal_client.send(
-        [priest["cell_number"]],
-        f"Got it — for that week only, your day off is {parsed}.",
-    )
+    signal_client.send([priest["cell_number"]], f"Got it — you'll keep your {standing} day off that week.")
 
 
+def _cover_skip(
+    priest: dict, week_start: date, signal_client: SignalClient, rotation: RotationManager
+) -> None:
+    rotation.set_week_day_off_override(week_start, priest["id"], "skip", triggered_by=f"signal:{priest['name']}")
+    rotation.pop_pending_confirmation(priest["id"])
+    signal_client.send([priest["cell_number"]], "Got it — you'll stay on the line that week.")
 
+
+def _cover_move(
+    priest: dict, week_start: date, weekday: str, signal_client: SignalClient, rotation: RotationManager
+) -> None:
+    try:
+        rotation.set_week_day_off_override(
+            week_start, priest["id"], "move", weekday=weekday, triggered_by=f"signal:{priest['name']}"
+        )
+    except RotationError as exc:
+        signal_client.send([priest["cell_number"]], f"Couldn't move it: {exc} Reply with another day, or CANCEL.")
+        return
+    rotation.pop_pending_confirmation(priest["id"])
+    signal_client.send([priest["cell_number"]], f"Got it — for that week only, your day off is {weekday}.")
+
+
+def _handle_absence_cover_reply(
+    text: str, priest: dict, pending: dict, signal_client: SignalClient, rotation: RotationManager
+) -> None:
+    """Vacation cover prompt. First question: 1 keep day off / 2 skip /
+    3 move to a different day of the week (then 1 Mon ... 5 Fri). The old
+    replies still work: SKIP, or a weekday name to move it that week."""
+    week_start = date.fromisoformat(pending["week_start"])
+    reply = text.strip()
+    upper = reply.upper()
+    cell = [priest["cell_number"]]
+
+    if pending.get("step") == "move_day":
+        weekday = _move_day_choice(reply)
+        if weekday in (None, "AMBIGUOUS"):
+            signal_client.send(cell, "Reply with a number 1-5 from the list, or CANCEL.\n" + MOVE_DAY_CHOICES_TEXT)
+            return
+        _cover_move(priest, week_start, weekday, signal_client, rotation)
+        return
+
+    if upper in ("1", "KEEP", "KEEP DAY OFF", "KEEP IT"):
+        _cover_keep_day_off(priest, pending, week_start, signal_client, rotation)
+        return
+    if upper in ("2", "SKIP"):
+        _cover_skip(priest, week_start, signal_client, rotation)
+        return
+    if upper == "3" or _is_move_request(upper):
+        rotation.set_pending_confirmation(priest["id"], {**pending, "step": "move_day"})
+        signal_client.send(cell, MOVE_DAY_CHOICES_TEXT)
+        return
+    parsed = parse_weekday_input(reply)
+    if parsed == "AMBIGUOUS":
+        signal_client.send(cell, "That could mean more than one day — reply with a fuller weekday (e.g. THURSDAY).")
+        return
+    if parsed is None:
+        signal_client.send(cell, COVER_CHOICES_HELP)
+        return
+    _cover_move(priest, week_start, parsed, signal_client, rotation)
 
 
 def _handle_menu_pending(
@@ -705,6 +754,8 @@ def _handle_menu_pending(
         _handle_menu_day_off(text, priest, pending, signal_client, rotation)
     elif ptype == "menu_day_off_scope":
         _handle_menu_day_off_scope(text, priest, pending, signal_client, rotation)
+    elif ptype == "menu_day_off_move_day":
+        _handle_menu_day_off_move_day(text, priest, pending, signal_client, rotation)
     elif ptype == "menu_recollection":
         _handle_menu_recollection(text, priest, pending, signal_client, rotation)
     elif ptype == "menu_recollection_scope":
@@ -742,6 +793,7 @@ _AVAILABILITY_MENU_TYPES = frozenset(
         "menu_unskip_which",
         "menu_day_off",
         "menu_day_off_scope",
+        "menu_day_off_move_day",
         "menu_recollection",
         "menu_recollection_scope",
         "menu_vacation",
@@ -1056,9 +1108,7 @@ def _handle_menu_availability(
         )
     elif choice in ("DAY OFF", "DAYOFF"):
         rotation.set_pending_confirmation(priest["id"], {"type": "menu_day_off", **carry})
-        signal_client.send(
-            [priest["cell_number"]], f"Which day? (e.g. Monday, Mon, M). Reply NONE to clear {poss} day off."
-        )
+        signal_client.send([priest["cell_number"]], _day_off_prompt(poss))
     elif choice in ("RECOLLECTION", "DAY OF RECOLLECTION", "DOR"):
         rotation.set_pending_confirmation(priest["id"], {"type": "menu_recollection", **carry})
         signal_client.send(
@@ -1099,11 +1149,64 @@ def _handle_menu_skip_which(
     )
 
 
+# "Move to a different day of the week" (Availability > Day off, and the
+# vacation cover prompt): a numbered Monday-Friday list. One-week move,
+# using the same week_day_off_overrides "move" as the cover prompt.
+MOVE_DAY_CHOICES = {"1": "Monday", "2": "Tuesday", "3": "Wednesday", "4": "Thursday", "5": "Friday"}
+MOVE_DAY_CHOICES_TEXT = (
+    "Move to a different day of the week (this week only):\n"
+    "1. Mon\n"
+    "2. Tues\n"
+    "3. Wed\n"
+    "4. Thurs\n"
+    "5. Fri\n"
+    "Reply with the number (or the day), or CANCEL."
+)
+_MOVE_REQUESTS = frozenset(
+    {
+        "MOVE",
+        "MOVE DAY",
+        "MOVE DAY OFF",
+        "MOVE TO A DIFFERENT DAY",
+        "MOVE TO A DIFFERENT DAY OF THE WEEK",
+        "MOVE TO ANOTHER DAY",
+        "DIFFERENT DAY",
+    }
+)
+
+
+def _is_move_request(reply_upper: str) -> bool:
+    return " ".join(reply_upper.replace(".", " ").split()) in _MOVE_REQUESTS
+
+
+def _move_day_choice(text: str) -> str | None:
+    """Weekday from the numbered list (1-5) or a typed weekday name.
+    "AMBIGUOUS" for a bare T/S; None if not recognized."""
+    reply = text.strip().rstrip(".)").strip()
+    if reply in MOVE_DAY_CHOICES:
+        return MOVE_DAY_CHOICES[reply]
+    return parse_weekday_input(reply)
+
+
+def _day_off_prompt(poss: str) -> str:
+    return (
+        f"Which day? (e.g. Monday, Mon, M). Reply NONE to clear {poss} day off.\n"
+        "Move to a different day of the week: reply MOVE (this week only)."
+    )
+
+
 def _handle_menu_day_off(
     text: str, priest: dict, pending: dict, signal_client: SignalClient, rotation: RotationManager
 ) -> None:
     target_id, target_name = pending["target_priest_id"], pending["target_priest_name"]
     reply = text.strip().upper()
+    if _is_move_request(reply):
+        rotation.set_pending_confirmation(
+            priest["id"],
+            {"type": "menu_day_off_move_day", "target_priest_id": target_id, "target_priest_name": target_name},
+        )
+        signal_client.send([priest["cell_number"]], MOVE_DAY_CHOICES_TEXT)
+        return
     if reply in ("NONE", "CLEAR"):
         rotation.set_day_off(target_id, None, triggered_by=f"signal:{priest['name']}", reason="cleared via menu")
         rotation.pop_pending_confirmation(priest["id"])
@@ -1232,6 +1335,35 @@ def _handle_menu_day_off_scope(
     _notify_target_if_different(
         signal_client, rotation, priest, target_id, target_name,
         f"{priest['name']} moved your day off to {weekday} {day:%m/%d} for that week only (back to {before} after).",
+    )
+
+
+def _handle_menu_day_off_move_day(
+    text: str, priest: dict, pending: dict, signal_client: SignalClient, rotation: RotationManager
+) -> None:
+    """Availability > Day off > MOVE > 1-5: move the day off to that
+    weekday for one week only (same one-week override as the vacation
+    cover prompt)."""
+    target_id, target_name = pending["target_priest_id"], pending["target_priest_name"]
+    cell = [priest["cell_number"]]
+    weekday = _move_day_choice(text)
+    if weekday in (None, "AMBIGUOUS"):
+        signal_client.send(cell, "Reply with a number 1-5 from the list, or CANCEL.\n" + MOVE_DAY_CHOICES_TEXT)
+        return
+    before = rotation.standing_day_off(target_id)
+    try:
+        day = rotation.move_day_off_for_week_of(target_id, weekday, triggered_by=f"signal:{priest['name']}")
+    except RotationError as exc:
+        signal_client.send(cell, f"Couldn't set that: {exc} Pick another day, or CANCEL.")
+        return
+    rotation.pop_pending_confirmation(priest["id"])
+    poss = _possessive(target_id, priest["id"], target_name, capitalize=True)
+    back = f" It goes back to {before} after that." if before and before != weekday else ""
+    signal_client.send(cell, f"Okay, {poss} day off is moved to {weekday} {day:%m/%d} only.{back}")
+    _notify_target_if_different(
+        signal_client, rotation, priest, target_id, target_name,
+        f"{priest['name']} moved your day off to {weekday} {day:%m/%d} for that week only"
+        + (f" (back to {before} after)." if before and before != weekday else "."),
     )
 
 
