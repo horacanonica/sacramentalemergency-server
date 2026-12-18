@@ -33,6 +33,7 @@ def test_rotate_moves_first_to_last(priests_config, state_path):
     assert new_order == ["fr_bugnini", "fr_youngtrad", "fr_martin"]
 
 
+@pytest.mark.usefixtures("before_ring_day_cutoff")
 def test_rotate_shifts_an_off_priest_into_saved_lead(priests_config, state_path):
     """Saved #1 goes to the back even if #2 is off. #2 becomes saved #1
     but stays inactive; the next available priest rings until 8pm."""
@@ -47,6 +48,7 @@ def test_rotate_shifts_an_off_priest_into_saved_lead(priests_config, state_path)
     assert mgr.last_notified_lead_id == "fr_youngtrad"
 
 
+@pytest.mark.usefixtures("before_ring_day_cutoff")
 def test_rotate_when_saved_lead_is_off_still_shifts_everyone(priests_config, state_path):
     mgr = make_manager(priests_config, state_path)
     today = california_today().strftime("%A")
@@ -259,6 +261,7 @@ def test_coverage_floor_blocks_day_off_today(priests_config, state_path):
     assert mgr.is_available("fr_youngtrad") is True
 
 
+@pytest.mark.usefixtures("before_ring_day_cutoff")
 def test_coverage_floor_blocks_vacation_starting_today(priests_config, state_path):
     mgr = make_manager(priests_config, state_path)
     mgr.set_manual_disable("fr_martin", True, triggered_by="test")
@@ -620,6 +623,7 @@ def test_enable_automation_resumes_stored_schedules(priests_config, state_path):
     assert mgr.is_available("fr_bugnini", on_date=date(2026, 8, 12)) is False  # schedule resumed as-is
 
 
+@pytest.mark.usefixtures("before_ring_day_cutoff")
 def test_enable_automation_rejected_if_it_would_zero_out_coverage(priests_config, state_path):
     mgr = make_manager(priests_config, state_path)
     # Disable automation FIRST - with it off, setting everyone's day off to
@@ -690,6 +694,7 @@ def test_sync_lead_notification_state_detects_manual_override_change(priests_con
     assert mgr.sync_lead_notification_state() is None  # already synced, no repeat
 
 
+@pytest.mark.usefixtures("before_ring_day_cutoff")
 def test_sync_lead_notification_state_detects_availability_driven_change(priests_config, state_path):
     mgr = make_manager(priests_config, state_path)
     today_weekday = california_today().strftime("%A")

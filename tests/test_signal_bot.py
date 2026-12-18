@@ -8,6 +8,7 @@ around a single poll cycle) against the same priests_config/state_path
 fixtures test_rotation.py uses.
 """
 from __future__ import annotations
+import pytest
 
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -488,6 +489,7 @@ def test_disable_clears_existing_manual_disable(priests_config, state_path):
     assert rotation.is_available("fr_bugnini") is True  # cleared by the toggle
 
 
+@pytest.mark.usefixtures("before_ring_day_cutoff")
 def test_enable_rejected_when_it_would_zero_out_coverage(priests_config, state_path):
     rotation = make_manager(priests_config, state_path)
     rotation.set_global_automation(False, triggered_by="test")
@@ -521,6 +523,7 @@ def test_about_has_no_visit_counting(priests_config, state_path):
     assert "anoint" not in about.lower() and "multiple of" not in about
 
 
+@pytest.mark.usefixtures("before_ring_day_cutoff")
 def test_poll_notifies_everyone_when_lead_changes_automatically(priests_config, state_path):
     """An availability change made directly (not via a Signal command -
     e.g. through the dashboard, or as set up before this test) should
@@ -562,6 +565,7 @@ def test_poll_does_not_duplicate_notification_for_explicit_rotate(priests_config
     assert "The priest on call has changed" in by_number[NUM_YOUNGTRAD]
 
 
+@pytest.mark.usefixtures("before_ring_day_cutoff")
 def test_manual_rotate_while_automation_on_only_filters_absences(priests_config, state_path):
     rotation = make_manager(priests_config, state_path)
     today_weekday = california_today().strftime("%A")
@@ -674,6 +678,7 @@ def test_poll_does_not_touch_rc_when_effective_order_is_unchanged(priests_config
     assert signal_client.sent == []
 
 
+@pytest.mark.usefixtures("before_ring_day_cutoff")
 def test_poll_pushes_effective_order_when_lead_becomes_unavailable(priests_config, state_path):
     rotation = make_manager(priests_config, state_path)
     today_weekday = california_today().strftime("%A")
@@ -693,6 +698,7 @@ def test_poll_pushes_effective_order_when_lead_becomes_unavailable(priests_confi
     assert "You are silenced. 🫡\n\nCurrent ring order:" in signal_client.sent[1][1]
 
 
+@pytest.mark.usefixtures("before_ring_day_cutoff")
 def test_poll_pushes_rc_when_second_priest_drops_off_but_lead_stays(priests_config, state_path):
     rotation = make_manager(priests_config, state_path)
     today_weekday = california_today().strftime("%A")
@@ -708,6 +714,7 @@ def test_poll_pushes_rc_when_second_priest_drops_off_but_lead_stays(priests_conf
     assert signal_client.sent == []
 
 
+@pytest.mark.usefixtures("before_ring_day_cutoff")
 def test_failed_automatic_rc_push_retries_next_poll_and_holds_lead_text(priests_config, state_path):
     rotation = make_manager(priests_config, state_path)
     today_weekday = california_today().strftime("%A")
@@ -1235,6 +1242,7 @@ def test_unauthorized_reply_tells_a_new_priest_what_to_do(priests_config, state_
     )
 
 
+@pytest.mark.usefixtures("before_ring_day_cutoff")
 def test_off_call_text_reaches_muted_outgoing_lead(priests_config, state_path):
     """The outgoing #1 is told directly, like the new #1, even if muted."""
     rotation = make_manager(priests_config, state_path)
@@ -1257,6 +1265,7 @@ def test_no_off_call_text_when_lead_unchanged(priests_config, state_path):
     assert signal_client.sent == []
 
 
+@pytest.mark.usefixtures("before_ring_day_cutoff")
 def test_rotate_skips_silenced_priest_but_not_the_sender(priests_config, state_path):
     """Youngtrad is on his day off (silenced): no rotation update for him.
     Martin texts ROTATE: Bugnini is on call, Martin is told his new place."""
