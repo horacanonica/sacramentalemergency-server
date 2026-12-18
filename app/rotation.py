@@ -48,14 +48,17 @@ manual_disabled still is - see set_global_automation).
 from __future__ import annotations
 
 import calendar
+import fcntl
 import json
 import logging
 import os
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+from functools import wraps
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from app.config_store import load_priests, save_priests
 from app.localtime import (
@@ -179,6 +182,67 @@ def _state_file_lock(path: Path) -> threading.RLock:
         return _state_locks.setdefault(key, threading.RLock())
 
 
+# A stable sidecar is necessary: state.json itself is atomically replaced.
+# Per-path RLock also coordinates threads; flock covers cooperating
+# processes such as app.doctor on the same local filesystem. Never hold
+# either lock across Signal or RingCentral operations.
+_state_transactions = threading.local()
+
+
+@contextmanager
+def _state_transaction(path: Path) -> Iterator[None]:
+    key = path.resolve()
+    with _state_file_lock(key):
+        held = getattr(_state_transactions, "held", None)
+        if held is None:
+            held = _state_transactions.held = set()
+        if key in held:
+            yield
+            return
+        fd = os.open(key.with_suffix(".json.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            held.add(key)
+            try:
+                yield
+            finally:
+                held.remove(key)
+        finally:
+            os.close(fd)
+
+
+def _revision(path: Path) -> tuple[int, int, int, int] | None:
+    try:
+        meta = path.stat()
+    except FileNotFoundError:
+        return None
+    return meta.st_dev, meta.st_ino, meta.st_mtime_ns, meta.st_size
+
+
+def _persisted_update(method):
+    """Refresh and complete one local mutation under the same lock."""
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        with _state_transaction(self.state_path):
+            if self._updating_state:
+                return method(self, *args, **kwargs)
+            self._updating_state = True
+            try:
+                if self._loaded_revision != self._disk_revision():
+                    self._load()
+                result = method(self, *args, **kwargs)
+                self._loaded_revision = self._disk_revision()
+                return result
+            except BaseException:
+                # A failed write can leave dirty memory. The next operation
+                # must refresh from disk before attempting another update.
+                self._loaded_revision = None
+                raise
+            finally:
+                self._updating_state = False
+    return wrapped
+
+
 def vacation_list(avail: dict[str, Any] | None) -> list[dict[str, str]]:
     """A priest's trips, oldest first. Reads the current `vacations` list
     and the single `vacation` it replaced (29 Sep 2026), so old state
@@ -255,18 +319,22 @@ class RotationManager:
     # instead: the name the damaged file was kept under (see _read_state).
     recovered_from_damage: str | None = field(default=None, init=False)
 
+    _updating_state: bool = field(default=False, init=False, repr=False, compare=False)
+    _loaded_revision: tuple | None = field(default=None, init=False, repr=False, compare=False)
+
     def __post_init__(self) -> None:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
-        self._load()
+        self.reload()
+
+    def _disk_revision(self) -> tuple:
+        return _revision(self.state_path), _revision(self.config_path)
 
     def reload(self) -> None:
-        """Re-read state.json/priests.yaml from disk. The web dashboard
-        and the Signal bot each hold their own RotationManager instance
-        in the same process (see app/main.py vs app/web/__init__.py) -
-        without this, a change made through one wouldn't be visible to
-        the other until the container restarted. Cheap enough (small
-        local files) to call on every poll cycle / request."""
-        self._load()
+        """Refresh the cached roster and state without racing an update."""
+        with _state_transaction(self.state_path):
+            self._loaded_revision = None
+            self._load()
+            self._loaded_revision = self._disk_revision()
 
     # ---------- persistence ----------
 
@@ -460,7 +528,7 @@ class RotationManager:
         dropped into failsafe. So saves to a file are serialized by a
         per-path lock, and temp names are unique per process and thread in
         case another process (the app.doctor CLI) saves at the same time."""
-        with _state_file_lock(self.state_path):
+        with _state_transaction(self.state_path):
             self._write_state_locked(state, rotate_backup)
 
     def _write_state_locked(self, state: dict[str, Any], rotate_backup: bool) -> None:
@@ -635,6 +703,7 @@ class RotationManager:
             return sorted(order, key=lambda p: rank.get(p["id"], len(rank)))
         return self._apply_ring_last(order, ring_day)
 
+    @_persisted_update
     def set_ring_override_today(self, new_order: list[str], triggered_by: str, reason: str = "") -> None:
         """Manual live ring order for today only (until 8 PM). Saved order untouched."""
         if set(new_order) != set(self._order) or len(new_order) != len(self._order):
@@ -652,6 +721,7 @@ class RotationManager:
     def has_ring_override_today(self) -> bool:
         return bool(self._ring_override and self._ring_override["day"] == effective_ring_date().isoformat())
 
+    @_persisted_update
     def clear_ring_override(self, triggered_by: str, reason: str = "") -> bool:
         """Drop any today-only order. True if there was one."""
         if self._ring_override is None:
@@ -728,6 +798,7 @@ class RotationManager:
             return "day off"
         return None
 
+    @_persisted_update
     def sync_lead_notification_state(self) -> str | None:
         """Returns the new effective lead's id if it differs from the
         last time this was called (and records the new value), else
@@ -754,6 +825,7 @@ class RotationManager:
     def last_applied_order(self) -> list[str]:
         return list(self._last_applied_order)
 
+    @_persisted_update
     def mark_applied_order(self, priest_ids: list[str]) -> None:
         """Record the effective ring that was successfully pushed to
         RingCentral so the next poll only PUTs if it actually changed.
@@ -766,6 +838,7 @@ class RotationManager:
     def last_daily_run(self) -> str | None:
         return self._last_daily_run
 
+    @_persisted_update
     def mark_daily_run(self, on_date: date) -> None:
         self._last_daily_run = on_date.isoformat()
         self._save()
@@ -774,6 +847,7 @@ class RotationManager:
     def last_weekly_audit(self) -> str | None:
         return self._last_weekly_audit
 
+    @_persisted_update
     def mark_weekly_audit(self, on_date: date) -> None:
         """Record the Monday this week's self-audit already ran."""
         self._last_weekly_audit = on_date.isoformat()
@@ -783,12 +857,14 @@ class RotationManager:
     def audit_in_progress(self) -> bool:
         return self._audit_in_progress
 
+    @_persisted_update
     def set_audit_in_progress(self, active: bool) -> None:
         self._audit_in_progress = active
         if not active:
             self._audit_restore = None
         self._save()
 
+    @_persisted_update
     def begin_weekly_audit(self) -> dict[str, Any]:
         """Persist a restore point so a crash mid-audit can roll back."""
         snapshot = self.audit_snapshot()
@@ -797,6 +873,7 @@ class RotationManager:
         self._save()
         return snapshot
 
+    @_persisted_update
     def recover_interrupted_audit(self) -> bool:
         """Roll back a crash mid-audit. Returns True if a restore ran."""
         snapshot = self._audit_restore
@@ -813,10 +890,12 @@ class RotationManager:
     def audit_success_notices_remaining(self) -> int:
         return self._audit_success_notices_remaining
 
+    @_persisted_update
     def set_audit_success_notices_remaining(self, count: int) -> None:
         self._audit_success_notices_remaining = max(0, int(count))
         self._save()
 
+    @_persisted_update
     def take_audit_success_notice(self) -> bool:
         """True if Martin should still hear this week's successful audit."""
         if self._audit_success_notices_remaining <= 0:
@@ -836,6 +915,7 @@ class RotationManager:
             "availability": json.loads(json.dumps(self._availability)),
         }
 
+    @_persisted_update
     def restore_audit_snapshot(self, snapshot: dict[str, Any]) -> None:
         self._order = list(snapshot["order"])
         self._automation_enabled = bool(snapshot["automation_enabled"])
@@ -850,6 +930,7 @@ class RotationManager:
         }
         self._save()
 
+    @_persisted_update
     def record_audit_result(
         self,
         result: str,
@@ -929,6 +1010,7 @@ class RotationManager:
             for pid in self._order
         )
 
+    @_persisted_update
     def set_week_day_off_override(
         self, week_start: date, priest_id: str, action: str, weekday: str | None = None, triggered_by: str = ""
     ) -> None:
@@ -977,6 +1059,7 @@ class RotationManager:
         )
         self._save()
 
+    @_persisted_update
     def skip_days_off_until(
         self, priest_id: str, from_week: date, until_date: date, triggered_by: str
     ) -> None:
@@ -990,6 +1073,7 @@ class RotationManager:
     def _is_recollection_skipped(self, priest_id: str, on_date: date) -> bool:
         return priest_id in (self._recollection_skips.get(on_date.isoformat()) or [])
 
+    @_persisted_update
     def skip_recollection(self, priest_id: str, on_date: date, triggered_by: str, reason: str = "") -> None:
         if priest_id not in self._order:
             raise RotationError(f"priest id '{priest_id}' not found in active order")
@@ -1060,6 +1144,7 @@ class RotationManager:
             week += timedelta(days=7)
         return week_monday(after), None
 
+    @_persisted_update
     def move_day_off_this_week(self, priest_id: str, weekday: str, triggered_by: str) -> date:
         """Move the next day off to `weekday` for that one week only; the
         standing day off is untouched. "This week" means the week of his
@@ -1080,6 +1165,7 @@ class RotationManager:
         self.set_week_day_off_override(week, priest_id, "move", weekday, triggered_by=triggered_by)
         return target
 
+    @_persisted_update
     def move_day_off_for_week_of(self, priest_id: str, weekday: str, triggered_by: str) -> date:
         """One-week move picked from the "Move to a different day of the
         week" list (Availability > Day off). Unlike
@@ -1101,6 +1187,7 @@ class RotationManager:
         self.set_week_day_off_override(week, priest_id, "move", weekday, triggered_by=triggered_by)
         return target
 
+    @_persisted_update
     def move_recollection_this_month(self, priest_id: str, ordinal: int, triggered_by: str) -> date:
         """Move the next recollection to the `ordinal`'th Wednesday of
         that month only; the standing ordinal is untouched. "This month"
@@ -1256,6 +1343,7 @@ class RotationManager:
             )
         return items
 
+    @_persisted_update
     def skip_scheduled_absence(
         self, priest_id: str, item: dict[str, Any], triggered_by: str, reason: str = ""
     ) -> dict[str, Any]:
@@ -1304,6 +1392,7 @@ class RotationManager:
                 )
         return sorted(items, key=lambda i: i["when"])
 
+    @_persisted_update
     def unskip_scheduled_absence(self, priest_id: str, item: dict[str, Any], triggered_by: str) -> dict[str, Any]:
         """Undo a skip: the day off / recollection applies again that day."""
         kind = item.get("kind")
@@ -1336,6 +1425,7 @@ class RotationManager:
     def cover_prompt_was_sent(self, week_start: date, kind: str) -> bool:
         return f"{week_start.isoformat()}:{kind}" in self._cover_prompts_sent
 
+    @_persisted_update
     def mark_cover_prompt_sent(self, week_start: date, kind: str) -> bool:
         """Record that a cover prompt went out for this week. Returns
         False if that week+kind was already sent."""
@@ -1436,6 +1526,7 @@ class RotationManager:
                     return next_monday
         return None
 
+    @_persisted_update
     def set_manual_disable(self, priest_id: str, disabled: bool, triggered_by: str, reason: str = "") -> None:
         if priest_id not in self._order:
             raise RotationError(f"priest id '{priest_id}' not found in active order")
@@ -1446,6 +1537,7 @@ class RotationManager:
         self._log("set_manual_disable", triggered_by=triggered_by, reason=reason, priest_id=priest_id, disabled=disabled)
         self._save()
 
+    @_persisted_update
     def set_day_off(self, priest_id: str, weekday: str | None, triggered_by: str, reason: str = "") -> None:
         if priest_id not in self._order:
             raise RotationError(f"priest id '{priest_id}' not found in active order")
@@ -1459,6 +1551,7 @@ class RotationManager:
         self._log("set_day_off", triggered_by=triggered_by, reason=reason, priest_id=priest_id, day_off=weekday)
         self._save()
 
+    @_persisted_update
     def set_vacation(
         self, priest_id: str, start: date | None, end: date | None, triggered_by: str, reason: str = ""
     ) -> None:
@@ -1480,6 +1573,7 @@ class RotationManager:
             reason=reason,
         )
 
+    @_persisted_update
     def add_vacation(
         self, priest_id: str, start: date, end: date, triggered_by: str, reason: str = ""
     ) -> dict[str, str]:
@@ -1503,6 +1597,7 @@ class RotationManager:
         )
         return trip
 
+    @_persisted_update
     def remove_vacation(
         self, priest_id: str, start: date, end: date, triggered_by: str, reason: str = ""
     ) -> None:
@@ -1552,6 +1647,7 @@ class RotationManager:
         )
         self._save()
 
+    @_persisted_update
     def set_day_of_recollection(
         self, priest_id: str, ordinal: int | None, triggered_by: str, reason: str = ""
     ) -> None:
@@ -1571,6 +1667,7 @@ class RotationManager:
         )
         self._save()
 
+    @_persisted_update
     def set_global_automation(self, enabled: bool, triggered_by: str, reason: str = "") -> None:
         """The global Disable/Enable toggle. Turning OFF is a one-time
         action: clears manual_disabled for anyone currently set (so
@@ -1609,6 +1706,7 @@ class RotationManager:
     def failsafe_active(self) -> bool:
         return self._failsafe_active
 
+    @_persisted_update
     def set_failsafe_active(self, active: bool, reason: str = "", recovery_reason: str | None = None) -> None:
         """recovery_reason: plain words for the "back online" notice
         (app/failsafe.py), or None when that notice does not apply."""
@@ -1629,6 +1727,7 @@ class RotationManager:
     def failsafe_incident(self) -> dict[str, Any] | None:
         return dict(self._failsafe_incident) if self._failsafe_incident else None
 
+    @_persisted_update
     def mark_recovery_notice_sent(self, sent_at: str | None) -> None:
         """Record (or, with None, undo after a failed send) the one
         "back online" notice for the current failsafe incident."""
@@ -1655,12 +1754,14 @@ class RotationManager:
     def signal_down_alerted(self) -> bool:
         return self._signal_down_alerted
 
+    @_persisted_update
     def set_signal_down_alerted(self, alerted: bool) -> None:
         if self._signal_down_alerted == alerted:
             return
         self._signal_down_alerted = alerted
         self._save()
 
+    @_persisted_update
     def set_notifications_muted(self, priest_id: str, muted: bool, triggered_by: str, reason: str = "") -> None:
         """Mute/unmute routine broadcast notifications (rotation
         announcements, vacation notices, visit-count updates) to this
@@ -1688,6 +1789,7 @@ class RotationManager:
         priests = priests if priests is not None else self.current_order()
         return [p["cell_number"] for p in priests if p.get("cell_number") and not p.get("notifications_muted")]
 
+    @_persisted_update
     def execute_order_66(self, triggering_priest_id: str, triggered_by: str) -> dict[str, Any]:
         """Toggle broadcast notifications for every priest except the
         sender. If any of them are muted, unmute them all; if they are
@@ -1719,6 +1821,7 @@ class RotationManager:
 
     # ---------- pending confirmations ----------
 
+    @_persisted_update
     def set_pending_confirmation(self, priest_id: str, entry: dict[str, Any]) -> None:
         stamped = dict(entry)
         if "started_at" not in stamped:
@@ -1726,6 +1829,7 @@ class RotationManager:
         self._pending_confirmations[priest_id] = stamped
         self._save()
 
+    @_persisted_update
     def touch_pending_confirmation(self, priest_id: str) -> None:
         entry = self._pending_confirmations.get(priest_id)
         if entry is None:
@@ -1733,6 +1837,7 @@ class RotationManager:
         entry["started_at"] = california_now().isoformat()
         self._save()
 
+    @_persisted_update
     def expire_stale_pendings(
         self,
         timeout_seconds: int = 300,
@@ -1766,6 +1871,7 @@ class RotationManager:
     def pending_confirmation(self, priest_id: str) -> dict[str, Any] | None:
         return self._pending_confirmations.get(priest_id)
 
+    @_persisted_update
     def pop_pending_confirmation(self, priest_id: str) -> dict[str, Any] | None:
         entry = self._pending_confirmations.pop(priest_id, None)
         if entry is not None:
@@ -1828,6 +1934,7 @@ class RotationManager:
         incoming = iter(new_effective_ids)
         self._order = [next(incoming) if pid in available else pid for pid in self._order]
 
+    @_persisted_update
     def adopt_live_ring(self, live_ids: list[str], triggered_by: str = "system-audit") -> None:
         """Accept a live ring (for example from RingCentral) as correct.
 
@@ -1866,6 +1973,7 @@ class RotationManager:
             )
         self._save()
 
+    @_persisted_update
     def rotate(self, triggered_by: str, reason: str = "") -> list[dict[str, Any]]:
         """Move saved #1 to the back. Everyone shifts, including
         priests who are off. They stay off until 8pm; then they take
@@ -1892,6 +2000,7 @@ class RotationManager:
         self._save()
         return self.current_order()
 
+    @_persisted_update
     def manual_override(self, new_order: list[str], triggered_by: str, reason: str = "") -> list[dict[str, Any]]:
         """Set an arbitrary order directly (web dashboard 'manual override')."""
         active_ids = {p["id"] for p in load_priests(self.config_path) if p.get("active", True)}
@@ -1912,6 +2021,7 @@ class RotationManager:
         self._save()
         return self.current_order()
 
+    @_persisted_update
     def add_priest(self, priest: dict[str, Any], triggered_by: str, rc_new: bool = True) -> None:
         """rc_new=False when the priest is already on the RingCentral ring
         (adopted from a hand edit there); otherwise his leg is created on
@@ -1929,6 +2039,7 @@ class RotationManager:
         self._log("add_priest", triggered_by=triggered_by, priest_id=priest["id"])
         self._save()
 
+    @_persisted_update
     def clear_rc_new(self, priest_id: str) -> None:
         avail = self._availability.get(priest_id)
         if avail and avail.pop("rc_new", None) is not None:
@@ -1938,14 +2049,17 @@ class RotationManager:
     def last_rc_check(self) -> str | None:
         return self._last_rc_check
 
+    @_persisted_update
     def mark_rc_check(self, ring_day: date) -> None:
         self._last_rc_check = ring_day.isoformat()
         self._save()
 
+    @_persisted_update
     def log_event(self, action: str, triggered_by: str, reason: str = "", **extra: Any) -> None:
         self._log(action, triggered_by=triggered_by, reason=reason, **extra)
         self._save()
 
+    @_persisted_update
     def remove_priest(self, priest_id: str, triggered_by: str) -> None:
         """Take a priest off the roster (and so the Signal allowlist). His
         record and schedule are kept DELETED_KEEP_DAYS for restore_priest()."""
@@ -2006,6 +2120,7 @@ class RotationManager:
             None,
         )
 
+    @_persisted_update
     def restore_priest(self, cell_number: str, triggered_by: str, rc_new: bool = True) -> dict[str, Any]:
         """Put a deleted priest back with his old name, number and schedule."""
         entry = self.deleted_priest_for_phone(cell_number)
@@ -2027,6 +2142,7 @@ class RotationManager:
         self._save()
         return record
 
+    @_persisted_update
     def swap(self, priest_id_a: str, priest_id_b: str, triggered_by: str) -> list[dict[str, Any]]:
         if priest_id_a not in self._order or priest_id_b not in self._order:
             raise RotationError("both priests must be in the active order to swap")
