@@ -22,7 +22,7 @@ from app.rotation import RotationManager
 from app.scheduler import run_daily_loop
 from app.signal_bot import run_bot_loop
 from app.signal_client import SignalClient
-from app.web import create_app
+from app.web import DashboardConfigurationError, create_app
 
 logging.basicConfig(
     level=logging.INFO,
@@ -116,7 +116,23 @@ def main() -> None:
     scheduler_thread.start()
     logger.info("Daily scheduler thread started.")
 
-    app = create_app()
+    _run_dashboard_or_wait(bot_thread)
+
+
+def _run_dashboard_or_wait(bot_thread: threading.Thread) -> None:
+    # An unavailable dashboard must not stop the emergency line.
+    if os.environ.get("WEB_DASHBOARD_ENABLED", "1").strip().casefold() not in {
+        "1", "true", "yes", "on",
+    }:
+        logger.info("Dashboard disabled; Signal bot and scheduler remain active.")
+        bot_thread.join()
+        return
+    try:
+        app = create_app()
+    except DashboardConfigurationError as exc:
+        logger.warning("Dashboard disabled: %s Signal bot and scheduler remain active.", exc)
+        bot_thread.join()
+        return
     app.run(host="0.0.0.0", port=8420)
 
 

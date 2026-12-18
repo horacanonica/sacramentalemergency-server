@@ -37,10 +37,32 @@ def same_origin(host: str, origin: str | None, referer: str | None) -> bool:
     return True
 
 
+class DashboardConfigurationError(ValueError):
+    """Dashboard credentials are absent or known placeholders."""
+
+
+def dashboard_credentials(config: dict) -> tuple[str, str, str]:
+    username = config.get("WEB_ADMIN_USERNAME", "")
+    password = config.get("WEB_ADMIN_PASSWORD", "")
+    signing_key = config.get("FLASK_SECRET_KEY", "")
+    if not username.strip():
+        raise DashboardConfigurationError("Set WEB_ADMIN_USERNAME.")
+    if len(password.strip()) < 12 or password.strip().casefold() in {
+        "replace-with-strong-password", "change-me-please",
+    }:
+        raise DashboardConfigurationError("Set a unique WEB_ADMIN_PASSWORD of at least 12 characters.")
+    if len(signing_key.strip()) < 32 or signing_key.strip().casefold() == "changeme-generate-a-real-random-value":
+        raise DashboardConfigurationError("Set a persistent random FLASK_SECRET_KEY of at least 32 characters.")
+    if signing_key == password:
+        raise DashboardConfigurationError("Use separate values for FLASK_SECRET_KEY and WEB_ADMIN_PASSWORD.")
+    return username, password, signing_key
+
+
 def create_app(config: dict | None = None) -> Flask:
-    app = Flask(__name__)
     cfg = {**os.environ, **(config or {})}
-    app.secret_key = cfg.get("FLASK_SECRET_KEY", "dev-key-change-me")
+    username, password, signing_key = dashboard_credentials(cfg)
+    app = Flask(__name__)
+    app.secret_key = signing_key
 
     base_dir = Path(__file__).resolve().parent.parent.parent
     rotation = RotationManager(
@@ -74,8 +96,8 @@ def create_app(config: dict | None = None) -> Flask:
     app.config["ROTATION"] = rotation
     app.config["RC_DRIVER"] = rc_driver
     app.config["NOTIFIER"] = notifier
-    app.config["ADMIN_USERNAME"] = cfg.get("WEB_ADMIN_USERNAME", "admin")
-    app.config["ADMIN_PASSWORD"] = cfg.get("WEB_ADMIN_PASSWORD", "changeme")
+    app.config["ADMIN_USERNAME"] = username
+    app.config["ADMIN_PASSWORD"] = password
 
     def require_auth(view):
         @functools.wraps(view)

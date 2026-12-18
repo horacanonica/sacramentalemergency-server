@@ -36,7 +36,8 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
-COPY config ./config
+# Real rosters are supplied only via a runtime mount.
+COPY config/priests.example.yaml ./config/priests.example.yaml
 
 # Runtime data (rotation state, history, signal-cli registration) lives
 # in a volume so it survives container recreation — see docker-compose.yml.

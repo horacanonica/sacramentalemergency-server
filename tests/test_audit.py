@@ -86,7 +86,9 @@ def test_audit_due_only_once_per_monday():
     assert audit_due(NEXT_MONDAY, "2026-08-17") is True
 
 
-def test_audit_success_texts_martin_for_first_four_weeks(priests_config, state_path):
+def test_audit_success_texts_martin_for_first_four_weeks(priests_config, state_path, monkeypatch):
+    # The fixture weeks are fixed; keep the retention clock with them.
+    monkeypatch.setattr("app.rotation.california_now", lambda: datetime(2026, 8, 18, 10, tzinfo=CALIFORNIA_TZ))
     rotation = make_manager(priests_config, state_path)
     assert rotation.audit_success_notices_remaining == 4
     expected = [p["cell_number"] for p in rotation.effective_order()]
@@ -135,7 +137,9 @@ def test_audit_success_is_silent_after_four_weeks(priests_config, state_path):
     assert rotation.audit_success_notices_remaining == 0
 
 
-def test_audit_unknown_rc_numbers_do_not_fail(priests_config, state_path):
+def test_audit_unknown_rc_numbers_do_not_fail(priests_config, state_path, monkeypatch):
+    # The fixture weeks are fixed; keep the retention clock with them.
+    monkeypatch.setattr("app.rotation.california_now", lambda: datetime(2026, 8, 18, 10, tzinfo=CALIFORNIA_TZ))
     """A RingCentral lineup the app cannot map is ignored, not a failsafe."""
     rotation = make_manager(priests_config, state_path)
     signal_client = FakeSignalClient()
@@ -151,7 +155,9 @@ def test_audit_unknown_rc_numbers_do_not_fail(priests_config, state_path):
     assert signal_client.sent == [(["+19165550001"], AUDIT_SUCCESS_MESSAGE)]
 
 
-def test_audit_adopts_manual_rc_order_then_restores_it(priests_config, state_path):
+def test_audit_adopts_manual_rc_order_then_restores_it(priests_config, state_path, monkeypatch):
+    # The fixture weeks are fixed; keep the retention clock with them.
+    monkeypatch.setattr("app.rotation.california_now", lambda: datetime(2026, 8, 18, 10, tzinfo=CALIFORNIA_TZ))
     rotation = make_manager(priests_config, state_path)
     # Someone reordered RingCentral by hand: Youngtrad, Martin, Bugnini.
     live = ["+19165550003", "+19165550001", "+19165550002"]

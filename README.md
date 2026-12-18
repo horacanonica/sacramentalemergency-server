@@ -34,10 +34,17 @@ Emergency Line, pushing each change to RingCentral directly.
 
 ## First-time setup
 
-1. Copy `.env.example` to `.env` and fill in real values. At minimum
-   set `WEB_ADMIN_USERNAME`/`WEB_ADMIN_PASSWORD` and
-   `FLASK_SECRET_KEY` (any random string) before exposing this on any
-   network.
+1. Copy `.env.example` to `.env` and fill in real values for the services you use.
+   The tracked Compose override keeps the dashboard off. For an intentionally
+   enabled dashboard, set `WEB_ADMIN_USERNAME`, a unique `WEB_ADMIN_PASSWORD`
+   of at least 12 characters, and a separate persistent random
+   `FLASK_SECRET_KEY` of at least 32 characters (generate locally, e.g.
+   `python -c 'import secrets; print(secrets.token_hex(32))'`). Replace any old
+   example values before recreating the container. Keep the dashboard on the
+   private bind and restrict access to authorized operators. If credentials
+   are missing or invalid, the dashboard listener stays off while Signal and
+   scheduling continue. Set `WEB_DASHBOARD_ENABLED=0` to turn off the listener
+   even with valid credentials; keep the port unpublished as well.
 2. Copy `config/priests.example.yaml` to `config/priests.yaml` and fill in
    each priest's real `cell_number` (E.164 format, e.g. `+19165551234`).
    That file is git-ignored: it holds real phone numbers.

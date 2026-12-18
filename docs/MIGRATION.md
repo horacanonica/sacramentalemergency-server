@@ -252,10 +252,8 @@ needs an interactive browser login) and prints what to do next.
       project memory on the daemon-mode rework for what this should look
       like).
 - [ ] Verify the dashboard is reachable at
-      `http://<new-tailscale-ip>:8420` (not the old
-      `100.93.169.35` / `hal9000.tail...` address — that was this
-      machine's identity, not the app's) and **not** reachable from outside
-      Tailscale.
+      `http://<new-tailscale-ip>:8420` and **not** reachable from outside
+      Tailscale. A prior host's address does not move with the application.
 - [ ] Text `STATUS` to the bot number from one of the priests' phones to
       confirm the Signal send/receive loop survived the move end-to-end.
 - [ ] Update any bookmarks/shortcuts pointing at the old Tailscale

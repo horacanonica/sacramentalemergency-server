@@ -1,0 +1,14 @@
+# Only files used by this Dockerfile may be sent to the builder.
+**
+!Dockerfile
+!requirements.txt
+!app/
+!app/**
+!config/
+!config/priests.example.yaml
+
+app/**/__pycache__/
+app/**/*.pyc
+app/**/.env*
+app/**/*.pem
+app/**/*.key

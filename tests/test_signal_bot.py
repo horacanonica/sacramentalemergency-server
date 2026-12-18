@@ -876,7 +876,9 @@ def test_settings_remove_priest_yes_removes(priests_config, state_path):
     assert "isn't authorized" in signal_client.sent[-1][1]
 
 
-def test_settings_view_audit_log(priests_config, state_path):
+def test_settings_view_audit_log(priests_config, state_path, monkeypatch):
+    # The fixture weeks are fixed; keep the retention clock with them.
+    monkeypatch.setattr("app.rotation.california_now", lambda: datetime(2026, 8, 18, 10, tzinfo=CALIFORNIA_TZ))
     from datetime import date as date_cls
 
     rotation = make_manager(priests_config, state_path)
